@@ -49,8 +49,9 @@ footer{margin-top:40px;padding-top:20px;border-top:1px solid var(--line);color:v
 <header><div class="logo" data-go="events" tabindex="0">squad<b>pass</b></div><nav aria-label="Switch view"><button data-go="events" id="n1">Students</button><button data-go="organizer" id="n2">Organizer</button></nav></header>
 <div id="err" role="status"></div>
 <main id="app"><p class="meta">Loading…</p></main>
-<footer>SquadPass · College project. Pay the organizer directly by UPI. Tickets become valid only after the organizer approves your payment.</footer>
+<footer>SquadPass · College project. Tickets appear once your payment is confirmed.</footer>
 </div>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -69,13 +70,13 @@ const mOf=s=>D.mem.filter(m=>m.squad_id===s.id);
 const evOf=id=>D.ev.find(e=>e.id===id);
 const sqOf=id=>D.sq.find(s=>s.id===id);
 const taken=e=>D.mem.filter(m=>m.status!=='reserved'&&sqOf(m.squad_id)?.event_id===e.id).length;
-const mPrice=m=>{const s=sqOf(m.squad_id),e=s&&evOf(s.event_id);return e?price(e,mOf(s).length):0};
+const mPrice=m=>{const s=sqOf(m.squad_id),e=s&&evOf(s.event_id);return e?(s.locked_price||price(e,mOf(s).length)):0};
 const fmt=d=>new Date(d+'T00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'short'});
 const cur=()=>location.hash.slice(1)||'events';
 
 async function load(){
   if(!db||CFG.url.startsWith('PASTE'))throw new Error('Setup needed: add your Supabase URL and anon key at the top of the script.');
-  const r=await Promise.all([db.from('events').select('*').order('date'),db.from('squads').select('*'),db.from('members').select('*'),db.from('settings').select('qr').eq('id',1).maybeSingle()]);
+  const r=await Promise.all([db.from('events').select('*').order('date'),db.from('squads').select('*'),db.from('members').select('id,squad_id,name,status,code,checked_in,created_at'),db.from('settings').select('qr').eq('id',1).maybeSingle()]);
   const bad=r.find(x=>x.error);if(bad)throw new Error('Could not load data: '+bad.error.message);
   D.ev=r[0].data||[];D.sq=r[1].data||[];D.mem=r[2].data||[];D.qr=(r[3].data&&r[3].data.qr)||null;
   const ss=await db.auth.getSession();user=(ss.data&&ss.data.session&&ss.data.session.user)||null;
@@ -101,7 +102,7 @@ function evView(){
 function sqView(s){
   const e=evOf(s.event_id);
   if(!e)return `<div class="panel">This event is no longer available.</div>`;
-  const ms=mOf(s),n=ms.length,p=price(e,n),need=n<5?5-n:n<10?10-n:0,nextP=n<5?price(e,5):n<10?price(e,10):0;
+  const ms=mOf(s),n=ms.length,p=s.locked&&s.locked_price?s.locked_price:price(e,n),need=n<5?5-n:n<10?10-n:0,nextP=n<5?price(e,5):n<10?price(e,10):0;
   const alts=D.ev.filter(x=>x.date===e.date&&x.id!==e.id);
   let h=`<a href="#events" class="meta">← All events</a>
   <section class="panel" style="margin-top:10px"><div class="meta">${esc(e.name)} · ${fmt(e.date)}</div><h2 style="font-size:30px;margin:6px 0 14px">${esc(s.name)}</h2>
@@ -110,13 +111,13 @@ function sqView(s){
   <div class="bar"><div class="fill" style="width:${Math.min(100,n*10)}%"></div><div class="mk" style="left:50%"><span>5 · ${inr(price(e,5))}</span></div><div class="mk" style="right:0"><span>10 · ${inr(price(e,10))}</span></div></div>
   <strong>${n}/10 joined</strong>${s.locked?' · <span class="tag g">Squad locked</span>':''}</section>`;
   if(!s.locked){
-    h+=`<section class="panel"><h3 style="font-size:20px">Add friends</h3><div class="row" style="margin-top:12px"><input id="fn" placeholder="Friend’s name" aria-label="Friend’s name"><button class="btn" data-act="add">Add to squad</button></div>
+    h+=`<section class="panel"><h3 style="font-size:20px">Add friends</h3><div class="row" style="margin-top:12px"><input id="fn" placeholder="Friend’s name" aria-label="Friend’s name"><input id="fp" placeholder="Mobile number" inputmode="numeric" maxlength="10" aria-label="Friend’s mobile number"><button class="btn" data-act="add">Add to squad</button></div>
     <div class="row" style="margin-top:8px"><button class="btn alt" data-act="copy">Copy invite link</button></div><div class="msg" id="msg"></div>
     <div style="margin-top:10px">${ms.map(m=>`<div class="mem"><span>${esc(m.name)}${m.name===s.leader?' (leader)':''}</span><span class="tag">Reserved</span></div>`).join('')}</div></section>`;
     if(alts.length)h+=`<section class="panel"><h3 style="font-size:20px">Other parties that night</h3><div class="row" style="margin-top:10px"><select id="sw">${alts.map(a=>`<option value="${a.id}">${esc(a.name)} · ${inr(a.price)}</option>`).join('')}</select><button class="btn alt" data-act="move">Move squad</button></div></section>`;
-    h+=`<section class="panel"><h3 style="font-size:20px">Lock your squad</h3><p class="meta">Locking fixes the price at ${inr(p)} each. Nobody can join after that, and everyone then pays the organizer by UPI.</p><button class="btn" data-act="lock" ${n<2?'disabled':''}>Lock at ${inr(p)} each</button></section>`;
+    h+=`<section class="panel"><h3 style="font-size:20px">Lock your squad</h3><p class="meta">Locking fixes the price at ${inr(p)} each. Nobody can join after that, and each person then pays their own share online.</p><button class="btn" data-act="lock" ${n<2?'disabled':''}>Lock at ${inr(p)} each</button></section>`;
   }else{
-    h+=`<section class="panel"><h3 style="font-size:20px;margin-bottom:6px">Pay and get tickets</h3><p class="meta">Pay ${inr(p)} per person. Your ticket appears once the organizer approves your payment.</p>`+
+    h+=`<section class="panel"><h3 style="font-size:20px;margin-bottom:6px">Pay and get tickets</h3><p class="meta">Pay ${inr(p)} per person. Your ticket appears as soon as your payment is confirmed.</p>`+
     ms.map(m=>`<div class="mem"><span>${esc(m.name)}</span>${m.status==='reserved'?`<button class="btn sm" data-act="pay" data-id="${m.id}">Pay ${inr(p)}</button>`:m.status==='pending'?'<span class="tag w">Waiting for organizer</span>':'<span class="tag g">Paid</span>'}</div>`).join('')+`</section>`;
     const ok=ms.filter(m=>m.status==='approved');
     if(ok.length)h+=`<section class="panel"><h3 style="font-size:20px;margin-bottom:12px">Tickets</h3>${ok.map(m=>`<div class="tk"><canvas data-t="${esc(m.code)}"></canvas><div><strong>${esc(m.name)}</strong><br><code>${esc(m.code)}</code><br><span class="tag ${m.checked_in?'g':''}">${m.checked_in?'Checked in':'Not used'}</span></div></div>`).join('')}<div class="note">Show this QR at the door. Don’t share it: one ticket, one entry.</div></section>`;
@@ -161,23 +162,26 @@ function modal(html){const o=document.createElement('div');o.className='ov';o.in
 const curSq=()=>sqOf(cur().slice(6));
 
 const A={
-  newsq(id){const e=evOf(id);const m=modal(`<h3>Start a squad</h3><div class="meta">${esc(e.name)}</div><label for="ln">Your name</label><input id="ln" autocomplete="name"><label for="sn">Squad name</label><input id="sn" placeholder="e.g. Hostel H gang"><div class="row" style="margin-top:22px"><button class="btn" id="go1">Create squad</button><button class="btn alt" id="cx">Cancel</button></div>`);
+  newsq(id){const e=evOf(id);const m=modal(`<h3>Start a squad</h3><div class="meta">${esc(e.name)}</div><label for="ln">Your name</label><input id="ln" autocomplete="name"><label for="sn">Squad name</label><input id="sn" placeholder="e.g. Hostel H gang"><label for="lp">Your mobile number</label><input id="lp" inputmode="numeric" maxlength="10" placeholder="10 digits"><div class="row" style="margin-top:22px"><button class="btn" id="go1">Create squad</button><button class="btn alt" id="cx">Cancel</button></div>`);
     const ln=m.o.querySelector('#ln'),sn=m.o.querySelector('#sn');ln.focus();
-    const go=()=>act(async()=>{const leader=ln.value.trim();if(!leader){ln.focus();return}
+    const go=()=>act(async()=>{const leader=ln.value.trim();if(!leader){ln.focus();return}const lp=m.o.querySelector('#lp'),ph=lp.value.trim();if(!/^[6-9]\d{9}$/.test(ph)){lp.focus();lp.style.borderColor='var(--gold)';return}
       const r=await db.from('squads').insert({event_id:id,name:sn.value.trim()||leader+'’s squad',leader}).select().single();if(r.error)throw r.error;
-      const r2=await db.from('members').insert({squad_id:r.data.id,name:leader});if(r2.error)throw r2.error;
+      const r2=await db.from('members').insert({squad_id:r.data.id,name:leader,phone:ph});if(r2.error)throw r2.error;
       m.close();await load();location.hash='squad-'+r.data.id;paint()});
     m.o.querySelector('#go1').onclick=go;m.o.querySelector('#cx').onclick=m.close;m.o.onkeydown=k=>{if(k.key==='Escape')m.close();if(k.key==='Enter')go()}},
-  async add(){const s=curSq(),n=$('#fn').value.trim();if(!n)return;if(mOf(s).length>=40)throw new Error('This squad is full.');
-    const r=await db.from('members').insert({squad_id:s.id,name:n});if(r.error)throw r.error;await refresh()},
+  async add(){const s=curSq(),n=$('#fn').value.trim();if(!n)return;const ph=$('#fp').value.trim();if(!/^[6-9]\d{9}$/.test(ph))throw new Error('Enter a valid 10-digit mobile number for your friend.');if(mOf(s).length>=40)throw new Error('This squad is full.');
+    const r=await db.from('members').insert({squad_id:s.id,name:n,phone:ph});if(r.error)throw r.error;await refresh()},
   async copy(){let ok=false;try{await navigator.clipboard.writeText(location.href);ok=true}catch(e){}$('#msg').textContent=ok?'Link copied. Send it to your group chat.':'Copy this link: '+location.href},
-  async lock(){const s=curSq(),r=await db.from('squads').update({locked:true}).eq('id',s.id);if(r.error)throw r.error;await refresh()},
+  async lock(){const s=curSq(),r=await fetch('/api/lock-squad',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({squad_id:s.id})}),j=await r.json();if(!r.ok)throw new Error(j.error||'Could not lock the squad.');await refresh()},
   async move(){const s=curSq(),r=await db.from('squads').update({event_id:$('#sw').value}).eq('id',s.id);if(r.error)throw r.error;await refresh()},
-  pay(id){const mm=D.mem.find(x=>x.id===id),s=sqOf(mm.squad_id),p=price(evOf(s.event_id),mOf(s).length);
-    if(!D.qr){modal(`<h3>Not ready yet</h3><p class="meta">The organizer hasn’t added a payment QR yet. Try again soon.</p>`).o.onclick=e=>e.currentTarget.remove();return}
-    const m=modal(`<h3>Pay ${inr(p)}</h3><div class="meta">${esc(mm.name)} · ${esc(s.name)}</div><img class="pqr" src="${esc(D.qr)}" alt="Organizer payment QR"><p class="note">Scan with any UPI app and pay ${inr(p)}. Put “${esc(s.name)}” in the note. Tap the button after paying.</p><div class="row"><button class="btn" id="pd">I’ve paid</button><button class="btn alt" id="cx">Back</button></div>`);
-    m.o.querySelector('#cx').onclick=m.close;
-    m.o.querySelector('#pd').onclick=()=>act(async()=>{const r=await db.from('members').update({status:'pending'}).eq('id',id);if(r.error)throw r.error;m.close();await refresh()})},
+  async pay(id){const mm=D.mem.find(x=>x.id===id),H={'Content-Type':'application/json'};
+    const r=await fetch('/api/create-order',{method:'POST',headers:H,body:JSON.stringify({member_id:id})}),o=await r.json();
+    if(!r.ok)throw new Error(o.error||'Could not start the payment.');
+    await new Promise((res,rej)=>{const z=new Razorpay({key:o.key,order_id:o.order_id,amount:o.amount,currency:'INR',name:'SquadPass',description:o.description,prefill:{name:mm.name,contact:o.phone},theme:{color:'#9461E8'},
+      handler:async x=>{try{const v=await fetch('/api/verify-payment',{method:'POST',headers:H,body:JSON.stringify({member_id:id,...x})}),j=await v.json();if(!v.ok)throw new Error(j.error||'Payment could not be verified.');res()}catch(e){rej(e)}},
+      modal:{ondismiss:()=>res()}});
+      z.on('payment.failed',x=>rej(new Error((x.error&&x.error.description)||'Payment failed.')));z.open()});
+    await refresh()},
   async approve(id){const r=await db.from('members').update({status:'approved'}).eq('id',id);if(r.error)throw r.error;await refresh()},
   async reject(id){const r=await db.from('members').update({status:'reserved'}).eq('id',id);if(r.error)throw r.error;await refresh()},
   async login(){const r=await db.auth.signInWithPassword({email:$('#em').value.trim(),password:$('#pw').value});if(r.error)throw new Error('Login failed: '+r.error.message);await refresh()},
